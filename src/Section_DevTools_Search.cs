@@ -12,7 +12,7 @@ namespace BetterDevTools {
 			EFFECTS,
 			OBJECTS
 		}
-		
+
 		private static SearchType searchActive = SearchType.NONE;
 		private static string searchQuery = "";
 		private static DevUILabel searchLabel = null;
@@ -156,7 +156,7 @@ namespace BetterDevTools {
 		}
 
 		private static void ObjectsSearchPanel(ObjectsPage self) {
-			for (int i = self.objectsPanel.subNodes.Count - 1; i >= 3; i--) {
+			for (int i = self.objectsPanel.subNodes.Count - 1; i >= 2; i--) {
 				self.objectsPanel.subNodes[i].ClearSprites();
 				self.objectsPanel.subNodes.RemoveAt(i);
 			}
@@ -259,7 +259,7 @@ namespace BetterDevTools {
 		}
 
 		private static void EffectsSearchPanel(RoomSettingsPage self) {
-			for (int i = self.effectsPanel.subNodes.Count - 1; i >= 3; i--) {
+			for (int i = self.effectsPanel.subNodes.Count - 1; i >= 2; i--) {
 				self.effectsPanel.subNodes[i].ClearSprites();
 				self.effectsPanel.subNodes.RemoveAt(i);
 			}

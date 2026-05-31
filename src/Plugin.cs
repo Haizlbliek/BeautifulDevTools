@@ -1,4 +1,6 @@
 using System;
+using System.Collections;
+using System.Linq;
 using System.Reflection;
 using System.Security.Permissions;
 using BepInEx;
@@ -10,7 +12,6 @@ using UnityEngine;
 #pragma warning restore CS0618
 
 namespace BetterDevTools {
-	[BepInDependency("magica.devtoolsuifix", BepInDependency.DependencyFlags.SoftDependency)]
 	[BepInDependency("rwmodding.coreorg.rk", BepInDependency.DependencyFlags.SoftDependency)]
 	[BepInPlugin(MOD_ID, PLUGIN_NAME, "1.0.0")]
 	public class Plugin : BaseUnityPlugin {
@@ -42,6 +43,37 @@ namespace BetterDevTools {
 			}
 
 			return false;
+		}
+
+		public static void ReccursiveDevNodeAction(DevInterface.DevUINode node, Action<DevInterface.DevUINode> nodeAction) {
+			if (node == null) return;
+
+			nodeAction(node);
+			node.subNodes.ForEach(delegate(DevInterface.DevUINode node) 
+			{ 
+				ReccursiveDevNodeAction(node, nodeAction); 
+			});
+		}
+
+		public static bool ReccursiveDevNodeAction(DevInterface.DevUINode node, Func<DevInterface.DevUINode, bool> nodeAction) {
+			if (node == null)
+				return false;
+
+			return nodeAction(node) ||
+			node.subNodes.Any(delegate (DevInterface.DevUINode node) {
+				return ReccursiveDevNodeAction(node, nodeAction);
+			});
+		}
+
+		public static T[] ReccursiveDevNodeAction<T>(DevInterface.DevUINode node, Func<DevInterface.DevUINode, T[]> nodeAction) {
+			if (node == null)
+				return null;
+
+			return
+			[
+				.. nodeAction(node),
+				.. node.subNodes.SelectMany(delegate (DevInterface.DevUINode node) { return ReccursiveDevNodeAction(node, nodeAction); }),
+			];
 		}
 
 		private void OnModsDisabled(On.RainWorld.orig_OnModsDisabled orig, RainWorld self, ModManager.Mod[] newlyDisabledMods) {
@@ -93,10 +125,15 @@ namespace BetterDevTools {
 
 			initialized = true;
 			
-			Section_DevTools.Initialize();
-			Section_DevTools_Search.Initialize();
-			Section_Player.Initialize();
-			Section_Improvements.Initialize();
+			try {
+				Section_DevTools.Initialize();
+				Section_DevTools_Search.Initialize();
+				Section_Player.Initialize();
+				Section_Improvements.Initialize();
+			}
+			catch (Exception ex) {
+				Log("Error applying hooks: " + ex);
+			}
 		}
 	}
 }

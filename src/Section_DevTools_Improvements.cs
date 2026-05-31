@@ -1,16 +1,36 @@
 using DevInterface;
+using Mono.Cecil.Cil;
+using MonoMod.Cil;
+using RWCustom;
+using UnityEngine;
 
 namespace BetterDevTools;
 
 class Section_Improvements {
+	private static Vector2 ScreenSize = Custom.rainWorld.screenSize;
+
 	public static void Initialize() {
+		IL.DevInterface.ObjectsPage.CreateObjRep += ObjectsPage_CreateObjRep;
 		On.DevInterface.RoomSettingsPage.Signal += On_RoomSettingsPage_Signal;
 		On.DevInterface.EffectPanel.EffectPanelSlider.NubDragged += On_EffectPanelSlider_NubDragged;
 	}
 
 	public static void Cleanup() {
+		IL.DevInterface.ObjectsPage.CreateObjRep -= ObjectsPage_CreateObjRep;
 		On.DevInterface.RoomSettingsPage.Signal -= On_RoomSettingsPage_Signal;
 		On.DevInterface.EffectPanel.EffectPanelSlider.NubDragged -= On_EffectPanelSlider_NubDragged;
+	}
+
+	private static void ObjectsPage_CreateObjRep(ILContext il) {
+		ILCursor c = new(il);
+
+		static Vector2 ClampPlacedObjectPos(Vector2 pos, PlacedObject pObj) {
+			return new(Mathf.Clamp(pos.x, 10f, ScreenSize.x - 10f), Mathf.Clamp(pos.y, 10f, ScreenSize.y - 10f));
+		}
+
+		c.GotoNext(x => x.MatchStfld(typeof(PlacedObject).GetField(nameof(PlacedObject.pos))));
+		c.Emit(OpCodes.Ldarg_2);
+		c.EmitDelegate(ClampPlacedObjectPos);
 	}
 
 	private static void On_EffectPanelSlider_NubDragged(On.DevInterface.EffectPanel.EffectPanelSlider.orig_NubDragged orig, EffectPanel.EffectPanelSlider self, float nubPos) {

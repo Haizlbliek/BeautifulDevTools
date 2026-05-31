@@ -1,12 +1,17 @@
+using BepInEx;
+using BepInEx.Bootstrap;
+using DevInterface;
+using JetBrains.Annotations;
+using Mono.Cecil.Cil;
+using MonoMod.Cil;
+using MonoMod.RuntimeDetour;
+using RWCustom;
 using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
-using BepInEx;
-using BepInEx.Bootstrap;
-using DevInterface;
-using RWCustom;
 using UnityEngine;
 
 namespace BetterDevTools {
@@ -17,17 +22,32 @@ namespace BetterDevTools {
 		private static string lastRoomName = "";
 		private static int lastRoomScreens = 0;
 
-		private static bool hasUIFix = false;
-		private static FieldInfo uiCwtField = null;
-		private static Type uiFixPanelValues = null;
-		private static MethodInfo uiTryGetValueMethod = null;
-		private static object cwtInstance = null;
+		public class DevUINodeExt {
+			public List<DevUINode> parentNodes = [];
+			public int? panelIndex;
+			internal Vector2 moveOffset;
+		}
+		public static ConditionalWeakTable<DevUINode, DevUINodeExt> DevNodeUICWT { get; } = new();
 		
 		public static void Initialize() {
+			manualHook = new Hook(typeof(RectangularDevUINode).GetProperty(nameof(RectangularDevUINode.MouseOver), BindingFlags.Public | BindingFlags.Instance).GetGetMethod(), delegate(Func<RectangularDevUINode, bool> orig, RectangularDevUINode self) {
+				if (self is Panel panel) {
+					Vector2 size = new(self.size.x, panel.collapsed ? 20f : self.size.y + 20f);
+					Vector2 pos = panel.collapsed ? new Vector2(panel.nonCollapsedAbsPos.x, panel.nonCollapsedAbsPos.y + self.size.y) : self.absPos;
+					Vector2 mouse = self.owner.mousePos;
+
+					return self.owner != null &&
+					mouse.x > pos.x && mouse.x < pos.x + size.x &&
+					mouse.y > pos.y && mouse.y < pos.y + size.y;
+				}
+				return orig(self);
+			});
 			On.DevInterface.Button.Update += On_Button_Update;
 			On.DevInterface.Button.ctor += On_Button_ctor;
 			On.DevInterface.DevUILabel.Refresh += On_DevUILabel_Refresh;
+			On.DevInterface.DevUINode.ctor += DevUINode_ctor;
 			On.DevInterface.DevUINode.Update += On_DevUINode_Update;
+			On.DevInterface.DevUINode.ClearSprites += DevUINode_ClearSprites;
 			On.DevInterface.DevUILabel.ctor += On_DevUILabel_ctor;
 			On.DevInterface.DevUI.Update += On_DevUI_Update;
 			On.DevInterface.RoomSettingSlider.Refresh += On_RoomSettingSlider_Refresh;
@@ -58,49 +78,16 @@ namespace BetterDevTools {
 			On.DevInterface.AmbientSoundPanel.Move += On_AmbientSoundPanel_Move;
 			On.DevInterface.SoundPage.ctor += On_SoundPage_ctor;
 			On.DevInterface.Page.ctor += On_Page_ctor;
-
-
-			if (Chainloader.PluginInfos.TryGetValue("magica.devtoolsuifix", out PluginInfo pluginInfo)) {
-				object pluginInstance = pluginInfo.Instance;
-	
-				Type pluginType = pluginInstance.GetType();
-				
-				if (pluginType == null) {
-					Plugin.Log("Failed to parse DevToolsUIFix");
-					return;
-				}
-
-				uiCwtField = pluginType.GetField("panelCWT", BindingFlags.Static | BindingFlags.Public);
-				cwtInstance = uiCwtField?.GetValue(null);
-				
-				if (uiCwtField == null) {
-					Plugin.Log("Failed to find uiCwtObject for DevToolsUIFix");
-					return;
-				}
-
-				uiFixPanelValues = pluginType.GetNestedType("PanelValues", BindingFlags.Public);
-				
-				if (uiFixPanelValues == null) {
-					Plugin.Log("Failed to find uiFixPanelValues for DevToolsUIFix");
-					return;
-				}
-				
-				uiTryGetValueMethod = cwtInstance.GetType().GetMethod("TryGetValue");
-				
-				if (uiTryGetValueMethod == null) {
-					Plugin.Log("Failed to find uiTryGetValueMethod for DevToolsUIFix");
-					return;
-				}
-
-				hasUIFix = true;
-			}
 		}
 
 		public static void Cleanup() {
+			manualHook.Undo();
 			On.DevInterface.Button.Update -= On_Button_Update;
 			On.DevInterface.Button.ctor -= On_Button_ctor;
 			On.DevInterface.DevUILabel.Refresh -= On_DevUILabel_Refresh;
+			On.DevInterface.DevUINode.ctor -= DevUINode_ctor;
 			On.DevInterface.DevUINode.Update -= On_DevUINode_Update;
+			On.DevInterface.DevUINode.ClearSprites -= DevUINode_ClearSprites;
 			On.DevInterface.DevUILabel.ctor -= On_DevUILabel_ctor;
 			On.DevInterface.DevUI.Update -= On_DevUI_Update;
 			On.DevInterface.RoomSettingSlider.Refresh -= On_RoomSettingSlider_Refresh;
@@ -187,7 +174,52 @@ namespace BetterDevTools {
 			}
 		}
 
+		private static void DevUINode_ctor(On.DevInterface.DevUINode.orig_ctor orig, DevUINode self, DevUI owner, string IDstring, DevUINode parentNode) {
+			orig(self, owner, IDstring, parentNode);
+
+			var cwt = DevNodeUICWT.GetOrCreateValue(self);
+			if (self.parentNode != null) {
+				var parent = self.parentNode;
+				cwt.parentNodes.Add(parent);
+				while (parent.parentNode != null && parent.parentNode is not Page) {
+					parent = parent.parentNode;
+					if (parent != null)
+						cwt.parentNodes.Add(parent);
+				}
+
+				if (self is Panel panel) {
+					cwt.panelIndex = lastPanelIndex++;
+				}
+			}
+		}
+
+		private static bool MouseOverDevUINode(DevUINode self) {
+			return self.GetType()?.GetProperty(nameof(RectangularDevUINode.MouseOver), BindingFlags.Instance | BindingFlags.Public)?.GetGetMethod()?.Invoke(self, null) is bool b && b;
+		}
+
+		private static bool AnyPanelsHigherThanThis(Panel self) {
+			return self.owner != null &&
+				DevNodeUICWT.TryGetValue(self, out var aCWT) &&
+				Plugin.ReccursiveDevNodeAction(self.owner.activePage, delegate (DevUINode node) {
+					return node != null && node != self && DevNodeUICWT.TryGetValue(node, out var bCWT) &&
+					aCWT.panelIndex != null && bCWT.panelIndex != null &&
+					aCWT.panelIndex < bCWT.panelIndex &&
+					MouseOverDevUINode(node);
+				});
+		}
+
 		private static void On_DevUINode_Update(On.DevInterface.DevUINode.orig_Update orig, DevUINode self) {
+			DevNodeUICWT.TryGetValue(self, out var cwt);
+			if (cwt?.parentNodes.Count > 0 &&
+				cwt.parentNodes.FirstOrDefault(delegate(DevUINode node) 
+				{ return node is Panel; }) is Panel parentPanel &&
+				AnyPanelsHigherThanThis(parentPanel)) { // Find first parent panel
+				return;
+			}
+			else if (self is Panel panel && AnyPanelsHigherThanThis(panel)) { // If node is a panel
+				return;
+			}
+
 			orig(self);
 			
 			if (self.GetType() == typeof(DevUILabel)) {
@@ -211,6 +243,13 @@ namespace BetterDevTools {
 				}
 				button.fSprites[button.fSprites.Count - 1].color = has ? Color.Lerp(ColorMain, Color.white, 0.5f) : Color.Lerp(ColorComp, Color.black, 0.5f);
 			}
+		}
+
+		private static void DevUINode_ClearSprites(On.DevInterface.DevUINode.orig_ClearSprites orig, DevUINode self) {
+			orig(self);
+
+			if (DevNodeUICWT.TryGetValue(self, out _))
+				DevNodeUICWT.Remove(self);
 		}
 
 		private static void On_DevUILabel_ctor(On.DevInterface.DevUILabel.orig_ctor orig, DevUILabel self, DevUI owner, string IDstring, DevUINode parentNode, Vector2 pos, float width, string text) {
@@ -248,47 +287,44 @@ namespace BetterDevTools {
 		}
 
 		private static void On_DevUI_SwitchPage(On.DevInterface.DevUI.orig_SwitchPage orig, DevUI self, int newPage) {
+			lastPanelIndex = 0;
 			orig(self, newPage);
 			self.activePage.Refresh();
 		}
 
 		private static bool cancelObjectsPageRefresh = false;
+		private static int lastPanelIndex;
+		private static Hook manualHook;
 
 		private static void On_ObjectsPage_Refresh(On.DevInterface.ObjectsPage.orig_Refresh orig, ObjectsPage self) {
 			if (cancelObjectsPageRefresh) return;
 
 			orig(self);
 		}
-		
-		private static void RemoveFrom(DevUINode x) {
-			x.fSprites.ForEach(delegate (FSprite x) {
-				x?.RemoveFromContainer();
-			});
-			
-			x.fLabels.ForEach(delegate (FLabel x) {
-				x?.RemoveFromContainer();
-			});
-
-			x.subNodes.ForEach(RemoveFrom);
-		}
 
 		private static void On_ObjectsPage_RemoveObject(On.DevInterface.ObjectsPage.orig_RemoveObject orig, ObjectsPage self, PlacedObjectRepresentation objRep) {
 			cancelObjectsPageRefresh = true;
-			
-			if (!hasUIFix) {
-				RemoveFrom(objRep);
-				
-				List<FieldInfo> fields = [.. objRep.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public)];
-				fields.AddRange(objRep.GetType().GetFields(BindingFlags.Instance | BindingFlags.NonPublic));
-				using List<FieldInfo>.Enumerator enumerator = fields.GetEnumerator();
 
-				while (enumerator.MoveNext()) {
-					FieldInfo field = enumerator.Current;
-					if (field.FieldType.BaseType != null) {
+			Plugin.ReccursiveDevNodeAction(objRep, delegate (DevUINode node) {
+				node.fSprites.ForEach(delegate (FSprite x) {
+					x?.RemoveFromContainer();
+				});
+
+				node.fLabels.ForEach(delegate (FLabel x) {
+					x?.RemoveFromContainer();
+				});
+			});
+
+			var enumerator = Plugin.ReccursiveDevNodeAction(objRep, delegate (DevUINode node) {
+				return node.GetType().GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+			}).OfType<FieldInfo>().GetEnumerator();
+
+			while (enumerator.MoveNext()) {
+				FieldInfo field = enumerator.Current;
+				try {
+					if (field.FieldType?.BaseType != null) {
 						if (objRep.owner != null && objRep.owner.room != null) {
 							if (field.FieldType.GetInterfaces().Contains(typeof(IDrawable))) {
-								Plugin.Log("Attempting to remove spriteleaser...");
-
 								RoomCamera.SpriteLeaser currentLeaser = (
 									from x in objRep.owner.room.game.cameras[0].spriteLeasers
 									where x.drawableObject == field.GetValue(objRep)
@@ -300,6 +336,9 @@ namespace BetterDevTools {
 						}
 					}
 				}
+				catch (Exception ex) {
+					Plugin.Log("Failed to remove object rep:" + ex.ToString());
+				}
 			}
 
 			orig(self, objRep);
@@ -309,58 +348,67 @@ namespace BetterDevTools {
 
 		private static void On_Panel_Update(On.DevInterface.Panel.orig_Update orig, Panel self) {
 			orig(self);
-			
-			if (self.MouseOver && self.owner.mouseClick && hasUIFix) {
-				object table = uiCwtField.GetValue(null);
-				object[] args = [ self, null ];
-				bool success = (bool) uiTryGetValueMethod.Invoke(cwtInstance, args);
-				if (!success) {
-					return;
-				}
-				
-				FSprite previousprevious = null;
+
+			bool higherPanel = AnyPanelsHigherThanThis(self);
+			if (self.MouseOver && self.owner.mouseClick && !higherPanel) {
 				FSprite previous = null;
-				self.fSprites.ForEach(delegate(FSprite x) {
-					if (x.sortZ == -1 && previous != null) {
-						x.MoveBehindOtherNode(previous);
-					}
-					if (x.sortZ == -2 && previousprevious != null) {
-						x.MoveBehindOtherNode(previousprevious);
-					}
-
-					previousprevious = previous;
-					previous = x;
-				});
-
-				self.subNodes.ForEach(delegate(DevUINode x) {
-					previous = null; previousprevious = null;
-					x.fSprites.ForEach(delegate(FSprite y) {
-						if (y.sortZ == -1 && previous != null) {
-							y.MoveBehindOtherNode(previous);
+				FSprite previousprevious = null;
+				Plugin.ReccursiveDevNodeAction(self, delegate(DevUINode node) {
+					previous = null;
+					previousprevious = null;
+					node.fSprites.ForEach(delegate (FSprite x) {
+						x.MoveToFront();
+						if (x.sortZ == -1 && previous != null) {
+							x.MoveBehindOtherNode(previous);
 						}
-						if (y.sortZ == -2 && previousprevious != null) {
-							y.MoveBehindOtherNode(previousprevious);
+						if (x.sortZ == -2 && previousprevious != null) {
+							x.MoveBehindOtherNode(previousprevious);
 						}
-				
+
 						previousprevious = previous;
-						previous = y;
+						previous = x;
 					});
-				
-					x.subNodes.ForEach(delegate(DevUINode y) {
-						previous = null; previousprevious = null;
-						y.fSprites.ForEach(delegate(FSprite z) {
-							if (z.sortZ == -1 && previous != null) {
-								z.MoveBehindOtherNode(previous);
-							}
-							if (z.sortZ == -2 && previousprevious != null) {
-								z.MoveBehindOtherNode(previousprevious);
-							}
-					
-							previousprevious = previous;
-							previous = z;
-						});
+					node.fLabels.ForEach(delegate (FLabel x) {
+						x.MoveToFront();
 					});
+
+					if (DevNodeUICWT.TryGetValue(node, out var cwt)) {
+						if (cwt.panelIndex != null) {
+							cwt.panelIndex = lastPanelIndex++;
+						}
+					}
 				});
+			}
+
+			if (self.MouseOver && !higherPanel && Input.GetKey(KeyCode.LeftControl)) {
+				self.fSprites[0].color = Color.Lerp(ColorComp, Color.black, 0.5f);
+				if (self.owner.mouseClick) {
+					self.dragged = true;
+					self.moveOffset = self.nonCollapsedAbsPos - self.owner.mousePos;
+
+					if (Input.GetKey(KeyCode.LeftAlt) && DevNodeUICWT.TryGetValue(self, out var c) &&
+						self.parentNode is PlacedObjectRepresentation pObj &&
+						DevNodeUICWT.TryGetValue(pObj, out var cwt)) {
+						cwt.moveOffset = pObj.pObj.pos - self.owner.mousePos;
+					}
+				}
+
+				if (self.dragged) {
+					if (Input.GetKey(KeyCode.LeftAlt) && DevNodeUICWT.TryGetValue(self, out var c) && 
+						self.parentNode is PlacedObjectRepresentation pObj &&
+						DevNodeUICWT.TryGetValue(pObj, out var cwt)) {
+						pObj.pObj.pos = self.owner.mousePos + cwt.moveOffset;
+					}
+				}
+			}
+			else if (self.MouseOver && !higherPanel && Input.GetKey(KeyCode.LeftAlt)) {
+				self.fSprites[0].color = Color.Lerp(ColorMain, Color.white, 0.5f);
+				if (self.owner.mouseClick) {
+					self.ToggleCollapse();
+				}
+			}
+			else {
+				self.fSprites[0].color = Color.black;
 			}
 		}
 
@@ -718,7 +766,7 @@ namespace BetterDevTools {
 			lastRoomScreens = self.room.cameraPositions.Count();
 		}
 		
-		private static void Update_Button_Colors(Button self) {
+		private static void Update_Button_Colors(Button self, bool forceNoHover) {
 			Color lastA = self.colorA;
 			Color lastB = self.colorB;
 
@@ -733,8 +781,8 @@ namespace BetterDevTools {
 			self.colorA.a = 1.0f;
 			self.colorB.a = 1.0f;
 
-			self.spriteColor = self.MouseOver ? self.colorB : self.colorA;
-			self.textColor = self.MouseOver ? self.colorA : self.colorB;
+			self.spriteColor = self.MouseOver && !forceNoHover ? self.colorB : self.colorA;
+			self.textColor = self.MouseOver && !forceNoHover ? self.colorA : self.colorB;
 
 			if (self.fSprites.Count == 0 || self.fLabels.Count == 0)
 				return;
@@ -769,13 +817,17 @@ namespace BetterDevTools {
 			Futile.stage.AddChild(self.fSprites[0]);
 			Futile.stage.AddChild(self.fLabels[0]);
 
-			Update_Button_Colors(self);
+			Update_Button_Colors(self, false);
 		}
 		
 		private static void On_Button_Update(On.DevInterface.Button.orig_Update orig, Button self) {
+			if (self is SwitchPageButton && self.parentNode != null && Plugin.ReccursiveDevNodeAction(self.parentNode, delegate (DevUINode node) { return node is not SwitchPageButton && MouseOverDevUINode(node); })) {
+				Update_Button_Colors(self, true);
+				return;
+			}
 			orig(self);
 
-			Update_Button_Colors(self);
+			Update_Button_Colors(self, false);
 		}
 	}
 }

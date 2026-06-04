@@ -1,34 +1,34 @@
 using DevInterface;
 using Mono.Cecil.Cil;
 using MonoMod.Cil;
-using RWCustom;
-using UnityEngine;
 
 namespace BetterDevTools;
 
-class Section_Improvements {
-	private static Vector2 ScreenSize = Custom.rainWorld.screenSize;
-
+public static class SectionImprovements {
 	public static void Initialize() {
-		IL.DevInterface.ObjectsPage.CreateObjRep += ObjectsPage_CreateObjRep;
+		IL.DevInterface.ObjectsPage.CreateObjRep += On_ObjectsPage_CreateObjRep;
 		On.DevInterface.RoomSettingsPage.Signal += On_RoomSettingsPage_Signal;
 		On.DevInterface.EffectPanel.EffectPanelSlider.NubDragged += On_EffectPanelSlider_NubDragged;
 	}
 
 	public static void Cleanup() {
-		IL.DevInterface.ObjectsPage.CreateObjRep -= ObjectsPage_CreateObjRep;
+		IL.DevInterface.ObjectsPage.CreateObjRep -= On_ObjectsPage_CreateObjRep;
 		On.DevInterface.RoomSettingsPage.Signal -= On_RoomSettingsPage_Signal;
 		On.DevInterface.EffectPanel.EffectPanelSlider.NubDragged -= On_EffectPanelSlider_NubDragged;
 	}
 
-	private static void ObjectsPage_CreateObjRep(ILContext il) {
+	private static void On_ObjectsPage_CreateObjRep(ILContext il) {
 		ILCursor c = new(il);
 
-		static Vector2 ClampPlacedObjectPos(Vector2 pos, PlacedObject pObj) {
-			return new(Mathf.Clamp(pos.x, 10f, ScreenSize.x - 10f), Mathf.Clamp(pos.y, 10f, ScreenSize.y - 10f));
+		static Vector2 ClampPlacedObjectPos(Vector2 pos, PlacedObject _) {
+			return new(Mathf.Clamp(pos.x, 10f, Custom.rainWorld.screenSize.x - 10f), Mathf.Clamp(pos.y, 10f, Custom.rainWorld.screenSize.y - 10f));
 		}
 
-		c.GotoNext(x => x.MatchStfld(typeof(PlacedObject).GetField(nameof(PlacedObject.pos))));
+		if (!c.TryGotoNext(x => x.MatchStfld(typeof(PlacedObject).GetField(nameof(PlacedObject.pos))))) {
+			Plugin.Log("Failed to patch object placement");
+			return;
+		}
+
 		c.Emit(OpCodes.Ldarg_2);
 		c.EmitDelegate(ClampPlacedObjectPos);
 	}
@@ -39,21 +39,23 @@ class Section_Improvements {
 			return;
 		}
 
-		float origValue = self.effect.amount;
-		
+		bool wasEnabled = self.effect.amount > 0f;
+
 		orig(self, nubPos);
-		
-		if ((origValue <= 0f) != (self.effect.amount > 0f)) {
+
+		bool isEnabled = self.effect.amount > 0f;
+
+		if (wasEnabled != isEnabled) {
 			self.RoomSettings.game.cameras[0].ApplyPalette();
 		}
 	}
 
 	private static void On_RoomSettingsPage_Signal(On.DevInterface.RoomSettingsPage.orig_Signal orig, DevInterface.RoomSettingsPage self, DevInterface.DevUISignalType type, DevInterface.DevUINode sender, string message) {
 		orig(self, type, sender, message);
-		
+
 		if (type != DevUISignalType.Create)
 			return;
-		
+
 		self.RoomSettings.game.cameras[0].ApplyPalette();
 	}
 }

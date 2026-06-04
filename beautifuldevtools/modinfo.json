@@ -1,9 +1,9 @@
 {
   "id": "better_dev_tools",
   "name": "Beautiful Dev Tools",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "target_game_version": "v1.11.8",
-  "authors": "Haizlbliek",
+  "authors": "Haizlbliek, MaigicaJaphet",
   "description": "Reworks the Dev Tools interface with cleaner (dynamic) visuals, and varius QoL features.",
   "requirements": [
     "devtools"

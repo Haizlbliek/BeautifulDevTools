@@ -10,12 +10,15 @@ public static class SectionMain {
 	private static Color ColorComp = Color.black;
 	private static Color ColorMain = Color.black;
 
-	private static string lastRoomName = "";
-	private static int lastRoomScreens = 0;
+	private static string lastRoomName;
+	private static int lastRoomScreens;
+	private static bool preventCollapseFrame;
 
 	public class DevUINodeExt {
 		public List<DevUINode> ancestorNodes = [];
 		public int? panelIndex;
+		public Color? panelColor;
+		public Color? savedPanelColor;
 		internal Vector2 moveOffset;
 	}
 	public static ConditionalWeakTable<DevUINode, DevUINodeExt> DevNodeUICWT { get; } = new();
@@ -69,6 +72,7 @@ public static class SectionMain {
 		On.DevInterface.AmbientSoundPanel.Move += On_AmbientSoundPanel_Move;
 		On.DevInterface.SoundPage.ctor += On_SoundPage_ctor;
 		On.DevInterface.Page.ctor += On_Page_ctor;
+		On.DevInterface.Panel.Refresh += On_Panel_Refresh;
 	}
 
 	public static void Cleanup() {
@@ -109,6 +113,7 @@ public static class SectionMain {
 		On.DevInterface.AmbientSoundPanel.Move -= On_AmbientSoundPanel_Move;
 		On.DevInterface.SoundPage.ctor -= On_SoundPage_ctor;
 		On.DevInterface.Page.ctor -= On_Page_ctor;
+		On.DevInterface.Panel.Refresh -= On_Panel_Refresh;
 	}
 
 	private static void On_Page_ctor(On.DevInterface.Page.orig_ctor orig, Page self, DevUI owner, string IDstring, DevUINode parentNode, string name) {
@@ -182,6 +187,7 @@ public static class SectionMain {
 
 			if (self is Panel) {
 				cwt.panelIndex = lastPanelIndex++;
+				cwt.panelColor = Color.black;
 			}
 		}
 	}
@@ -386,13 +392,15 @@ public static class SectionMain {
 			});
 		}
 
+		DevNodeUICWT.TryGetValue(self, out DevUINodeExt c);
+
 		if (self.MouseOver && !panelAbove && Input.GetKey(KeyCode.LeftControl)) {
-			self.fSprites[0].color = Color.Lerp(ColorComp, Color.black, 0.5f);
+			self.fSprites[0].color = Color.Lerp(ColorComp, c.panelColor.Value, 0.5f);
 			if (self.owner.mouseClick) {
 				self.dragged = true;
 				self.moveOffset = self.nonCollapsedAbsPos - self.owner.mousePos;
 
-				if (Input.GetKey(KeyCode.LeftAlt) && DevNodeUICWT.TryGetValue(self, out DevUINodeExt c) &&
+				if (Input.GetKey(KeyCode.LeftAlt) &&
 					self.parentNode is PlacedObjectRepresentation pObj &&
 					DevNodeUICWT.TryGetValue(pObj, out DevUINodeExt cwt)) {
 					cwt.moveOffset = pObj.pObj.pos - self.owner.mousePos;
@@ -400,7 +408,7 @@ public static class SectionMain {
 			}
 
 			if (self.dragged) {
-				if (Input.GetKey(KeyCode.LeftAlt) && DevNodeUICWT.TryGetValue(self, out DevUINodeExt c) &&
+				if (Input.GetKey(KeyCode.LeftAlt) &&
 					self.parentNode is PlacedObjectRepresentation pObj &&
 					DevNodeUICWT.TryGetValue(pObj, out DevUINodeExt cwt)) {
 					pObj.pObj.pos = self.owner.mousePos + cwt.moveOffset;
@@ -411,10 +419,20 @@ public static class SectionMain {
 			self.fSprites[0].color = Color.Lerp(ColorMain, Color.white, 0.5f);
 			if (self.owner.mouseClick) {
 				self.ToggleCollapse();
+				preventCollapseFrame = true;
 			}
 		}
 		else {
-			self.fSprites[0].color = Color.black;
+			self.fSprites[0].color = c.panelColor.Value;
+		}
+		c.savedPanelColor = self.fSprites[0].color;
+	}
+
+	private static void On_Panel_Refresh(On.DevInterface.Panel.orig_Refresh orig, Panel self) {
+		orig(self);
+
+		if (DevNodeUICWT.TryGetValue(self, out DevUINodeExt cwt) && self.fSprites[0].color != cwt.savedPanelColor) {
+			cwt.panelColor = self.fSprites[0].color;
 		}
 	}
 
@@ -784,6 +802,11 @@ public static class SectionMain {
 		}
 
 		lastRoomScreens = self.room.cameraPositions.Count();
+
+		if (preventCollapseFrame) {
+			preventCollapseFrame = false;
+			return;
+		}
 
 		bool panelAbove = Utils.AnyNode(self.activePage, node => {
 			return node is RectangularDevUINode n && n.MouseOver;
